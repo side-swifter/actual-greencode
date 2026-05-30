@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 // leaves the Electron main process.
 contextBridge.exposeInMainWorld('cognify', {
   ready: true,
+  organizeTabs: (payload) => ipcRenderer.invoke('ai:organize-tabs', payload),
   workspace: {
     generate: (task) => ipcRenderer.invoke('workspace:generate', task)
   },

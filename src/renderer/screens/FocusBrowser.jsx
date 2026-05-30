@@ -34,6 +34,48 @@ function newBlankTab() {
   };
 }
 
+function slugifyGroup(value, fallback = 'group') {
+  const slug = String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return slug || fallback;
+}
+
+function validateTabGroups(groups, tabs) {
+  const tabIds = new Set(tabs.map((tab) => tab.id));
+  const used = new Set();
+  const clean = [];
+
+  if (!Array.isArray(groups) || tabIds.size === 0) return [];
+
+  groups.forEach((group, index) => {
+    const ids = Array.isArray(group?.tabIds) ? group.tabIds : [];
+    const nextIds = [];
+    ids.forEach((id) => {
+      if (!tabIds.has(id) || used.has(id)) return;
+      used.add(id);
+      nextIds.push(id);
+    });
+    if (nextIds.length === 0) return;
+    clean.push({
+      id: slugifyGroup(group?.id || group?.name, `group-${index + 1}`),
+      name: String(group?.name || `Group ${index + 1}`).slice(0, 32),
+      emoji: String(group?.emoji || '').slice(0, 4),
+      tabIds: nextIds,
+      collapsed: Boolean(group?.collapsed)
+    });
+  });
+
+  const missing = [...tabIds].filter((id) => !used.has(id));
+  if (missing.length > 0 && clean.length > 0) {
+    clean.push({ id: 'unsorted', name: 'Unsorted', emoji: '', tabIds: missing, collapsed: false });
+  }
+
+  return clean;
+}
+
 function DotPathOverlay({ task, nodes, parked, activeNodeId, activeUrl, onClose, onBackToCurrent, onOpenNode }) {
   return (
     <div className="dotpath-overlay__scrim" onMouseDown={onClose}>
@@ -74,6 +116,8 @@ export default function FocusBrowser({
   task,
   initialTabs = STARTER_TABS,
   initialActiveTabId = '',
+  initialTabGroups = [],
+  initiallyOrganized = false,
   parked,
   parkedDefaultOpen = false,
   sessionId = '',
@@ -104,6 +148,10 @@ export default function FocusBrowser({
   const [commandIndex, setCommandIndex] = useState(0);
   const [switcher, setSwitcher] = useState({ open: false, selectedId: 'cdc' });
   const [dotPathOpen, setDotPathOpen] = useState(false);
+  const [tabGroups, setTabGroups] = useState(() => validateTabGroups(initialTabGroups, initialBrowserTabsRef.current));
+  const [tabsOrganized, setTabsOrganized] = useState(() => Boolean(initiallyOrganized && initialTabGroups.length > 0));
+  const [organizingTabs, setOrganizingTabs] = useState(false);
+  const [organizeToast, setOrganizeToast] = useState('');
   const addressRef = useRef(null);
   const commandInputRef = useRef(null);
   const switcherTimer = useRef(null);
@@ -140,8 +188,21 @@ export default function FocusBrowser({
   }, [activeTab?.id, activeTab?.url]);
 
   useEffect(() => {
-    onStateChange?.({ tabs, activeTabId });
-  }, [tabs, activeTabId]);
+    onStateChange?.({ tabs, activeTabId, tabGroups: tabsOrganized ? tabGroups : [], tabsOrganized });
+  }, [tabs, activeTabId, tabGroups, tabsOrganized]);
+
+  useEffect(() => {
+    if (!tabsOrganized) return;
+    setTabGroups((groups) => {
+      const repaired = validateTabGroups(groups, tabs);
+      if (JSON.stringify(repaired) === JSON.stringify(groups)) return groups;
+      if (repaired.length === 0) {
+        setTabsOrganized(false);
+        return [];
+      }
+      return repaired;
+    });
+  }, [tabs, tabsOrganized]);
 
   useEffect(() => {
     if (mode !== 'focus' || recordedInitialTabs.current) return;
@@ -342,6 +403,49 @@ export default function FocusBrowser({
 
   function dotPathNodeCount() {
     return dotPath.filter((node) => node.url).length;
+  }
+
+  function toggleGroup(groupId) {
+    setTabGroups((groups) => groups.map((group) => (
+      group.id === groupId ? { ...group, collapsed: !group.collapsed } : group
+    )));
+  }
+
+  function clearOrganization() {
+    setTabsOrganized(false);
+    setTabGroups([]);
+  }
+
+  async function organizeOpenTabs() {
+    if (organizingTabs) return;
+    setOrganizingTabs(true);
+    setOrganizeToast('');
+    try {
+      const payloadTabs = tabs.map((tab) => ({
+        id: tab.id,
+        title: tab.title || tab.host || 'New Tab',
+        url: tab.url,
+        host: tab.host || hostOf(tab.url),
+        favicon: tab.favicon || '',
+        isActive: tab.id === activeTabId
+      }));
+      const result = await window.cognify?.organizeTabs?.({
+        currentTask: task,
+        mode,
+        tabs: payloadTabs
+      });
+      const groups = validateTabGroups(result?.groups || [], tabs);
+      if (!result?.ok || groups.length === 0) throw new Error(result?.error || 'Could not organize tabs.');
+      setTabGroups(groups);
+      setTabsOrganized(true);
+    } catch {
+      setTabsOrganized(false);
+      setTabGroups([]);
+      setOrganizeToast('Couldn’t organize tabs.');
+      setTimeout(() => setOrganizeToast(''), 2600);
+    } finally {
+      setOrganizingTabs(false);
+    }
   }
 
   function navigateActiveTab(input) {
@@ -739,50 +843,123 @@ export default function FocusBrowser({
             <div className="sidebar__block">
               <div className="sidebar__sectionhead">
                 <span className="sidebar__label">Tabs</span>
-                <button className="sidebar__newtab" type="button" onClick={() => newTab()}>
-                  + New Tab
-                </button>
+                <div className="sidebar__tabactions">
+                  {tabsOrganized && (
+                    <button className="sidebar__newtab" type="button" onClick={clearOrganization}>
+                      Clear
+                    </button>
+                  )}
+                  <button
+                    className="sidebar__newtab"
+                    type="button"
+                    title="Organize tabs with AI"
+                    onClick={organizeOpenTabs}
+                    disabled={organizingTabs}
+                  >
+                    {organizingTabs ? 'Organizing...' : 'Organize'}
+                  </button>
+                  <button className="sidebar__newtab" type="button" onClick={() => newTab()}>
+                    + New Tab
+                  </button>
+                </div>
               </div>
 
               <div className="sidebar__list">
-                {tabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    className={`sidebar__tab${tab.id === activeTabId ? ' sidebar__tab--active' : ''}`}
-                    onClick={() => switchTab(tab.id)}
-                  >
-                    {tab.favicon ? (
-                      <img className="sidebar__favicon sidebar__favicon--img" src={tab.favicon} alt="" />
-                    ) : (
-                      <span className="sidebar__favicon">
-                        {(tab.host || tab.title || 'N')[0].toUpperCase()}
-                      </span>
-                    )}
-                    <span className="sidebar__tabtext">{tab.title || tab.host || 'New Tab'}</span>
-                    <span className={`sidebar__loading${tab.loading ? ' sidebar__loading--on' : ''}`} />
-                    <span
-                      className="sidebar__close"
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Close ${tab.title || 'tab'}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeTab(tab.id);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
+                {tabsOrganized && tabGroups.length > 0 ? (
+                  tabGroups.map((group) => {
+                    const groupTabs = group.tabIds
+                      .map((id) => tabs.find((tab) => tab.id === id))
+                      .filter(Boolean);
+                    if (groupTabs.length === 0) return null;
+                    return (
+                      <div className="sidebar__folder" key={group.id}>
+                        <button className="sidebar__folderrow" type="button" onClick={() => toggleGroup(group.id)}>
+                          <span className={`sidebar__chevron${group.collapsed ? '' : ' sidebar__chevron--open'}`}>›</span>
+                          <span className="sidebar__foldericon">{group.emoji || '▣'}</span>
+                          <span className="sidebar__foldername">{group.name}</span>
+                          <span className="sidebar__foldercount">{groupTabs.length}</span>
+                        </button>
+                        {!group.collapsed && groupTabs.map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            className={`sidebar__tab sidebar__tab--nested${tab.id === activeTabId ? ' sidebar__tab--active' : ''}`}
+                            onClick={() => switchTab(tab.id)}
+                          >
+                            {tab.favicon ? (
+                              <img className="sidebar__favicon sidebar__favicon--img" src={tab.favicon} alt="" />
+                            ) : (
+                              <span className="sidebar__favicon">
+                                {(tab.host || tab.title || 'N')[0].toUpperCase()}
+                              </span>
+                            )}
+                            <span className="sidebar__tabtext">{tab.title || tab.host || 'New Tab'}</span>
+                            <span className={`sidebar__loading${tab.loading ? ' sidebar__loading--on' : ''}`} />
+                            <span
+                              className="sidebar__close"
+                              role="button"
+                              tabIndex={0}
+                              aria-label={`Close ${tab.title || 'tab'}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                closeTab(tab.id);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  closeTab(tab.id);
+                                }
+                              }}
+                            >
+                              ×
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })
+                ) : (
+                  tabs.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      className={`sidebar__tab${tab.id === activeTabId ? ' sidebar__tab--active' : ''}`}
+                      onClick={() => switchTab(tab.id)}
+                    >
+                      {tab.favicon ? (
+                        <img className="sidebar__favicon sidebar__favicon--img" src={tab.favicon} alt="" />
+                      ) : (
+                        <span className="sidebar__favicon">
+                          {(tab.host || tab.title || 'N')[0].toUpperCase()}
+                        </span>
+                      )}
+                      <span className="sidebar__tabtext">{tab.title || tab.host || 'New Tab'}</span>
+                      <span className={`sidebar__loading${tab.loading ? ' sidebar__loading--on' : ''}`} />
+                      <span
+                        className="sidebar__close"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Close ${tab.title || 'tab'}`}
+                        onClick={(e) => {
                           e.stopPropagation();
                           closeTab(tab.id);
-                        }
-                      }}
-                    >
-                      ×
-                    </span>
-                  </button>
-                ))}
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            closeTab(tab.id);
+                          }
+                        }}
+                      >
+                        ×
+                      </span>
+                    </button>
+                  ))
+                )}
               </div>
+              {organizeToast && <div className="sidebar__toast">{organizeToast}</div>}
             </div>
 
             {mode === 'focus' && (

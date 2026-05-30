@@ -75,6 +75,60 @@ function taskLooksLike(task, patterns) {
   return patterns.some((pattern) => pattern.test(text));
 }
 
+function slugify(input, fallback = 'group') {
+  const slug = String(input || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return slug || fallback;
+}
+
+function validateTabGroups(groups, tabs) {
+  const tabIds = new Set((tabs || []).map((tab) => tab.id).filter(Boolean));
+  const used = new Set();
+  const clean = [];
+
+  if (!Array.isArray(groups) || tabIds.size === 0) {
+    return { ok: false, groups: [] };
+  }
+
+  groups.forEach((group, index) => {
+    const ids = Array.isArray(group?.tabIds) ? group.tabIds : [];
+    const nextIds = [];
+    ids.forEach((id) => {
+      if (!tabIds.has(id) || used.has(id)) return;
+      used.add(id);
+      nextIds.push(id);
+    });
+    if (nextIds.length === 0) return;
+    const name = String(group?.name || `Group ${index + 1}`).trim().slice(0, 32);
+    clean.push({
+      id: slugify(group?.id || name, `group-${index + 1}`),
+      name: name || `Group ${index + 1}`,
+      emoji: String(group?.emoji || '').trim().slice(0, 4),
+      tabIds: nextIds,
+      collapsed: Boolean(group?.collapsed)
+    });
+  });
+
+  const missing = [...tabIds].filter((id) => !used.has(id));
+  if (missing.length > 0) {
+    clean.push({
+      id: 'unsorted',
+      name: 'Unsorted',
+      emoji: '',
+      tabIds: missing,
+      collapsed: false
+    });
+  }
+
+  return {
+    ok: clean.length > 0 && clean.reduce((count, group) => count + group.tabIds.length, 0) === tabIds.size,
+    groups: clean
+  };
+}
+
 function isKnownStableUrl(url, host) {
   try {
     const { pathname } = new URL(url);
@@ -499,6 +553,68 @@ async function generateWorkspaceTabs(task) {
   }
 }
 
+async function organizeTabsWithAI(payload = {}) {
+  const tabs = Array.isArray(payload.tabs) ? payload.tabs.filter((tab) => tab?.id) : [];
+  if (tabs.length === 0) return { ok: false, error: 'No tabs to organize.' };
+
+  if (tabs.length < 3) {
+    return {
+      ok: true,
+      groups: [{
+        id: 'current-tabs',
+        name: 'Current tabs',
+        emoji: '',
+        tabIds: tabs.map((tab) => tab.id),
+        collapsed: false
+      }]
+    };
+  }
+
+  try {
+    const response = await fetch(AIML_API_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${AIML_API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        temperature: 0.1,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are Cognify’s tab organizer. Your job is to organize the user’s currently open browser tabs into clear, useful folders. Return ONLY valid JSON. No markdown. No explanation. Rules: Use only the tabs provided. Do not invent tabs. Every tab id must appear exactly once. Create 2-6 folders depending on the number and type of tabs. If there are fewer than 3 tabs, return one folder called "Current tabs." Folder names should be short and useful. Prefer task/topic grouping over website grouping. If the user has a current focus task, organize around that task. Separate distracting or parked-like tabs if they exist. Do not create random school placeholder folders. Do not create empty folders. Do not create useless one-tab folders unless the tab is genuinely separate. Keep folder names human and simple. Output JSON: {"groups":[{"id":"safe-slug","name":"Practice","emoji":"","tabIds":["tab_1","tab_2"]}]}'
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              current_task: payload.currentTask || payload.current_task || '',
+              mode: payload.mode === 'regular' ? 'regular' : 'focus',
+              tabs: tabs.map((tab) => ({
+                id: tab.id,
+                title: tab.title || '',
+                url: tab.url || '',
+                host: tab.host || hostOf(tab.url || '')
+              }))
+            })
+          }
+        ]
+      })
+    });
+
+    if (!response.ok) throw new Error(`AI organize failed: ${response.status}`);
+    const data = await response.json();
+    const parsed = extractJson(data?.choices?.[0]?.message?.content || '');
+    const validated = validateTabGroups(parsed?.groups, tabs);
+    if (!validated.ok) return { ok: false, error: 'Invalid tab organization.' };
+    return { ok: true, groups: validated.groups };
+  } catch (error) {
+    console.warn('[cognify] AI tab organizer unavailable:', error.message);
+    return { ok: false, error: 'Could not organize tabs.' };
+  }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1320,
@@ -527,6 +643,7 @@ app.whenReady().then(() => {
   installAppMenu();
   ipcMain.handle('workspace:generate', (_event, task) => generateWorkspaceTabs(task));
   ipcMain.handle('relevance:judge', (_event, payload) => judgeRelevance(payload));
+  ipcMain.handle('ai:organize-tabs', (_event, payload) => organizeTabsWithAI(payload));
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
   ipcMain.on('window:maximize', () => {
     if (mainWindow?.isMaximized()) mainWindow.unmaximize();

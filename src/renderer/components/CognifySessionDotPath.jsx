@@ -2,8 +2,13 @@ import React, { useMemo } from 'react';
 
 const COLORS = ['#E63125', '#EC3F8F', '#F9A826', '#58C42A', '#2491DE'];
 const DRIFT = '#B4B2A9';
-const STARTER_LANES = [90, 175, 290, 380];
-const CHILD_OFFSETS = [-42, 42, -76, 76, 0];
+const ROOT_X = 80;
+const START_X = 260;
+const STEP_X = 200;
+const FOCUS_GAP = 145;
+const TOP_Y = 86;
+const LANE_HEIGHT = 92;
+const DRIFT_LANE_Y = 500;
 const focusBloom = [
   [1, 0, '#E63125', 6],
   [6, 12, '#EC3F8F', 3.3],
@@ -12,7 +17,7 @@ const focusBloom = [
 
 function shortLabel(value, fallback = 'Untitled') {
   const text = (value || fallback).replace(/\s+/g, ' ').trim();
-  return text.length > 22 ? `${text.slice(0, 21)}...` : text;
+  return text.length > 20 ? `${text.slice(0, 19)}...` : text;
 }
 
 function hostFromUrl(url) {
@@ -47,24 +52,30 @@ function buildMap(nodes, parked, activeNodeId, activeUrl) {
   const starterIds = new Set(fallbackStarters.map((node) => node.id));
   const positioned = new Map();
   const edges = [];
+  const starterLane = new Map();
+  const nextChildLane = new Map();
+  const depthById = new Map();
 
   positioned.set('task-root', {
     ...(root || {}),
     id: 'task-root',
     sourceId: root?.id,
-    x: 60,
-    y: 220,
+    x: ROOT_X,
+    y: Math.max(220, TOP_Y + Math.max(0, fallbackStarters.length - 1) * LANE_HEIGHT / 2),
     color: COLORS[0],
     label: 'Your task',
     host: 'Task Start',
     root: true
   });
 
-  fallbackStarters.slice(0, 6).forEach((node, index) => {
-    const lane = STARTER_LANES[index] ?? 90 + index * 58;
+  fallbackStarters.slice(0, 8).forEach((node, index) => {
+    const lane = TOP_Y + index * LANE_HEIGHT;
+    starterLane.set(node.id, index);
+    nextChildLane.set(node.id, index);
+    depthById.set(node.id, 1);
     positioned.set(node.id, {
       ...node,
-      x: 210,
+      x: START_X,
       y: lane,
       color: COLORS[(index + 1) % COLORS.length],
       label: shortLabel(node.title, node.host || 'Start tab')
@@ -84,12 +95,17 @@ function buildMap(nodes, parked, activeNodeId, activeUrl) {
     const parentPos = positioned.get(parent.id);
     const children = childrenByParent.get(parent.id) || [];
     children.forEach((child, index) => {
-      const x = Math.min(560, parentPos.x + 180);
-      const y = Math.max(50, Math.min(400, parentPos.y + (CHILD_OFFSETS[index] ?? index * 46)));
+      const parentDepth = depthById.get(parent.id) || 1;
+      const depth = parentDepth + 1;
+      const baseLane = nextChildLane.get(parent.id) ?? starterLane.get(parent.id) ?? index;
+      const lane = baseLane + index * 0.62;
+      starterLane.set(child.id, lane);
+      nextChildLane.set(child.id, lane);
+      depthById.set(child.id, depth);
       positioned.set(child.id, {
         ...child,
-        x,
-        y,
+        x: START_X + (depth - 1) * STEP_X,
+        y: TOP_Y + lane * LANE_HEIGHT,
         color: COLORS[(child.order ?? index) % COLORS.length],
         label: shortLabel(child.title, child.host || 'Page')
       });
@@ -100,11 +116,11 @@ function buildMap(nodes, parked, activeNodeId, activeUrl) {
 
   cleanNodes.forEach((node, index) => {
     if (node.id === root?.id || positioned.has(node.id)) return;
-    const lane = STARTER_LANES[index % STARTER_LANES.length];
+    const lane = fallbackStarters.length + index;
     positioned.set(node.id, {
       ...node,
-      x: 390,
-      y: lane,
+      x: START_X,
+      y: TOP_Y + lane * LANE_HEIGHT,
       color: COLORS[index % COLORS.length],
       label: shortLabel(node.title, node.host || 'Page')
     });
@@ -117,11 +133,13 @@ function buildMap(nodes, parked, activeNodeId, activeUrl) {
     (node.url && node.url === activeUrl)
   ));
   const driftParent = active?.id || fallbackStarters[0]?.id || 'task-root';
+  const maxPathY = Math.max(...[...positioned.values()].map((node) => node.y), 380);
+  const driftBaseY = Math.max(DRIFT_LANE_Y, maxPathY + 86);
   const parkedNodes = (parked || []).slice(0, 5).map((item, index) => {
     const parent = index === 0 ? driftParent : `parked-${index - 1}`;
     const parentPos = positioned.get(parent) || positioned.get(driftParent) || positioned.get('task-root');
-    const x = Math.min(560, parentPos.x + 170);
-    const y = Math.min(420, Math.max(330, parentPos.y + 64 + index * 38));
+    const x = Math.max(parentPos.x + 180, START_X + STEP_X);
+    const y = driftBaseY + index * 82;
     const id = `parked-${index}`;
     positioned.set(id, {
       id,
@@ -143,10 +161,12 @@ function buildMap(nodes, parked, activeNodeId, activeUrl) {
     .filter((node) => !node.root && !node.drift)
     .slice(-3)
     .map((node) => node.id);
+  const maxX = Math.max(...[...positioned.values()].map((node) => node.x), START_X);
+  const maxY = Math.max(...[...positioned.values()].map((node) => node.y), 380);
   const focusNode = {
     id: 'focus-end',
-    x: 605,
-    y: 175,
+    x: maxX + FOCUS_GAP,
+    y: TOP_Y + Math.max(0, Math.min(2, fallbackStarters.length - 1)) * LANE_HEIGHT,
     focus: true,
     label: `${Math.max(0, cleanNodes.length - 1)} pages traced`
   };
@@ -158,6 +178,8 @@ function buildMap(nodes, parked, activeNodeId, activeUrl) {
     parkedNodes,
     edges,
     focusNode,
+    width: Math.max(700, maxX + FOCUS_GAP + 80),
+    height: Math.max(460, maxY + 82, parkedNodes.length ? driftBaseY + parkedNodes.length * 82 + 50 : 0),
     starters: fallbackStarters.length || starterCount(cleanNodes)
   };
 }
@@ -215,7 +237,13 @@ export default function CognifySessionDotPath({
     <div className="sp-stage">
       <div className="sp-top">Start: {Math.max(1, map.starters)} tabs &rarr; where you went</div>
       <div className="sp-scroll">
-        <svg className="sp-svg" viewBox="0 0 700 460" role="img" aria-label="Branching Dot Path session map">
+        <svg
+          className="sp-svg"
+          viewBox={`0 0 ${map.width} ${map.height}`}
+          style={{ minWidth: `${map.width}px` }}
+          role="img"
+          aria-label="Branching Dot Path session map"
+        >
           {map.edges.map(([fromId, toId, drift], index) => {
             const from = nodeById.get(fromId);
             const to = nodeById.get(toId);

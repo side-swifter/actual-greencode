@@ -6,7 +6,7 @@ import BuildingWorkspace from './screens/BuildingWorkspace.jsx';
 import FocusBrowser from './screens/FocusBrowser.jsx';
 import TaskComplete from './screens/TaskComplete.jsx';
 import { checkLocalRelevance, hostOf, normalizeUrl, pathOf, searchQueryOf, SEARCH_HOSTS } from './lib/workspace.js';
-import { createSession, loadSessions, loadSettings, saveSession, saveSettings, sanitizeDotPath, sanitizeTabs } from './lib/sessions.js';
+import { createSession, loadSessions, loadSettings, saveSession, saveSettings, sanitizeDotPath, sanitizeTabGroups, sanitizeTabs } from './lib/sessions.js';
 
 // State machine: intake -> building -> browser -> complete.
 export default function App() {
@@ -225,6 +225,12 @@ export default function App() {
           : nextTabs.find((tab) => tab.id === patch.activeTabId)?.url || session.activeTabUrl,
         dotPath: patch.dotPath ? sanitizeDotPath(patch.dotPath) : session.dotPath || [],
         dotPathActiveNodeId: patch.dotPathActiveNodeId || session.dotPathActiveNodeId || '',
+        tabGroups: Object.prototype.hasOwnProperty.call(patch, 'tabGroups')
+          ? sanitizeTabGroups(patch.tabGroups, nextTabs)
+          : sanitizeTabGroups(session.tabGroups || [], nextTabs),
+        tabsOrganized: Object.prototype.hasOwnProperty.call(patch, 'tabsOrganized')
+          ? Boolean(patch.tabsOrganized)
+          : Boolean(session.tabsOrganized),
         parked: patch.parked || session.parked,
         approvedHosts: patch.approvedHosts || approved,
         approvedUrls: patch.approvedUrls || approvedUrls
@@ -237,7 +243,7 @@ export default function App() {
     });
   }
 
-  function handleBrowserStateChange({ tabs, activeTabId: nextActiveTabId }) {
+  function handleBrowserStateChange({ tabs, activeTabId: nextActiveTabId, tabGroups, tabsOrganized }) {
     latestTabs.current = tabs;
     setActiveTabId(nextActiveTabId || '');
     const activeUrl = tabs.find((tab) => tab.id === nextActiveTabId)?.url || '';
@@ -250,6 +256,8 @@ export default function App() {
       parked,
       dotPath,
       dotPathActiveNodeId: matchingNode?.id || dotPathActiveNodeId,
+      tabGroups,
+      tabsOrganized,
       approvedHosts: approved,
       approvedUrls
     });
@@ -489,6 +497,8 @@ export default function App() {
               sessionId={currentSession?.id || ''}
               dotPath={dotPath}
               dotPathActiveNodeId={dotPathActiveNodeId}
+              initialTabGroups={currentSession?.tabGroups || []}
+              initiallyOrganized={Boolean(currentSession?.tabsOrganized)}
               onRequestNavigation={requestNavigation}
               onStateChange={handleBrowserStateChange}
               onDotPathStep={recordDotPathStep}
